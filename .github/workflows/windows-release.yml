@@ -72,7 +72,9 @@ jobs:
           foreach ($path in @('runtime-bundle', 'git')) {
             Copy-Item -LiteralPath (Join-Path $base $path) -Destination $publish -Recurse
           }
-          & ./build/New-OutboundRuntimeBundle.ps1 -BaseBundle (Join-Path $publish 'runtime-bundle') -Arch $env:ARCH -ValidateOnly
+          # The upstream validator uses Windows PowerShell 5.1 JSON integer types.
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./build/New-OutboundRuntimeBundle.ps1 -BaseBundle (Join-Path $publish 'runtime-bundle') -Arch $env:ARCH -ValidateOnly
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream runtime validation failed' }
           if (-not (Test-Path (Join-Path $publish 'git/cmd/git.exe'))) { throw 'MinGit is missing' }
           if ($env:ARCH -ne 'arm64') {
             $nodeVersion = & (Join-Path $publish 'runtime-bundle/node.exe') --version
