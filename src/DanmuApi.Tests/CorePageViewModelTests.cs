@@ -379,6 +379,28 @@ public sealed partial class CorePageViewModelTests
         Assert.Contains("分支 main", model.IdentityMetaText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(ManagedCoreVariant.Custom)]
+    [InlineData(ManagedCoreVariant.Dev)]
+    public void RestoresSavedActiveCoreInANewCorePage(ManagedCoreVariant variant)
+    {
+        using var directory = new TemporaryDirectory();
+        var path = Path.Combine(directory.Path, "settings.properties");
+        new SettingsActiveCoreVariantStore(new SettingsStore(path)).Write(variant);
+
+        var model = CreateViewModel(new RecordingManagementService { Installation = Installed() },
+            new RecordingRoutePreferenceStore(true), new RecordingDialogService(),
+            activeVariant: new SettingsActiveCoreVariantStore(new SettingsStore(path)));
+
+        Assert.Equal(variant, model.SelectedVariant);
+        Assert.Equal(variant, model.SelectedVariantOption.Value);
+        Assert.Equal(variant, Assert.Single(model.VariantOptions, option => option.IsSelected).Value);
+
+        // Browsing another core is not a request to replace the running one.
+        model.SelectedVariant = ManagedCoreVariant.Stable;
+        Assert.Equal(variant, new SettingsActiveCoreVariantStore(new SettingsStore(path)).Read());
+    }
+
     [Fact]
     public void ActivateActionIsOfferedOnlyForANonRunningVariant()
     {
@@ -386,6 +408,8 @@ public sealed partial class CorePageViewModelTests
         var onOther = CreateViewModel(management, new RecordingRoutePreferenceStore(true), new RecordingDialogService(),
             activeVariant: new RecordingActiveCoreVariantStore(ManagedCoreVariant.Custom),
             variantSwitch: (variant, _) => Task.FromResult(new RuntimeVariantSwitchResult(true, variant, true, false, "ok")));
+        Assert.False(onOther.CanActivateSelectedVariant);
+        onOther.SelectedVariant = ManagedCoreVariant.Stable;
         Assert.True(onOther.CanActivateSelectedVariant);
 
         var onSame = CreateViewModel(management, new RecordingRoutePreferenceStore(true), new RecordingDialogService(),
@@ -412,6 +436,7 @@ public sealed partial class CorePageViewModelTests
                 return Task.FromResult(new RuntimeVariantSwitchResult(true, variant, true, false, "已切换"));
             });
 
+        model.SelectedVariant = ManagedCoreVariant.Stable;
         await model.ActivateSelectedVariantCommand.ExecuteAsync(null);
 
         Assert.Equal([ManagedCoreVariant.Stable], switches);
@@ -434,6 +459,7 @@ public sealed partial class CorePageViewModelTests
                 return Task.FromResult(new RuntimeVariantSwitchResult(true, variant, true, false, "已切换"));
             });
 
+        model.SelectedVariant = ManagedCoreVariant.Stable;
         await model.ActivateSelectedVariantCommand.ExecuteAsync(null);
 
         Assert.Empty(switches);
@@ -1224,6 +1250,7 @@ public sealed partial class CorePageViewModelTests
                 switches.Add(variant);
                 return Task.FromResult(new RuntimeVariantSwitchResult(true, variant, true, false, "已切换"));
             });
+        model.SelectedVariant = ManagedCoreVariant.Stable;
         model.TogglePullRequestSelectionCommand.Execute(PullRequest(12));
 
         await model.BuildPullRequestStackCommand.ExecuteAsync(null);
@@ -1246,6 +1273,7 @@ public sealed partial class CorePageViewModelTests
                 switches.Add(variant);
                 return Task.FromResult(new RuntimeVariantSwitchResult(true, variant, true, false, "已切换"));
             });
+        model.SelectedVariant = ManagedCoreVariant.Stable;
         model.TogglePullRequestSelectionCommand.Execute(PullRequest(12));
 
         await model.BuildPullRequestStackCommand.ExecuteAsync(null);
@@ -1264,6 +1292,7 @@ public sealed partial class CorePageViewModelTests
             activeVariant: new RecordingActiveCoreVariantStore(ManagedCoreVariant.Custom),
             variantSwitch: (variant, _) => Task.FromResult(new RuntimeVariantSwitchResult(
                 false, variant, false, true, "切换到稳定核心后服务未能运行；已恢复原来的核心选择并重启。")));
+        model.SelectedVariant = ManagedCoreVariant.Stable;
         model.TogglePullRequestSelectionCommand.Execute(PullRequest(12));
 
         await model.BuildPullRequestStackCommand.ExecuteAsync(null);

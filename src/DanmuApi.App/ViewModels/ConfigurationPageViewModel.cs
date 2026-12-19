@@ -619,6 +619,11 @@ public sealed partial class ConfigurationPageViewModel : ViewModelBase, IAsyncDi
     public static ConfigurationEditorTemplate ResolveEditorTemplate(CoreEnvDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        if (definition.UseRawEditor)
+        {
+            return definition.IsSensitive ? ConfigurationEditorTemplate.Credential : ConfigurationEditorTemplate.Text;
+        }
+
         if (definition.Key is "SOURCE_ORDER" or "PLATFORM_ORDER")
         {
             return ConfigurationEditorTemplate.OrderedList;

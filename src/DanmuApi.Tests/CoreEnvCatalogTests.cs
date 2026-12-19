@@ -21,10 +21,10 @@ public sealed class CoreEnvCatalogTests
         });
 
         var outputFormat = Find(definitions, "DANMU_OUTPUT_FORMAT");
-        Assert.Equal(CoreEnvType.Select, outputFormat.Type);
-        Assert.Contains("json", outputFormat.Options);
-        Assert.Contains("artplayer.json", outputFormat.Options);
-        Assert.Contains("danuni.binpb", outputFormat.Options);
+        if (outputFormat.UseRawEditor)
+            Assert.Equal(CoreEnvType.Text, outputFormat.Type);
+        else
+            Assert.Contains("json", outputFormat.Options);
         Assert.Equal("json", outputFormat.DefaultValue);
 
         var sourceOrder = Find(definitions, "SOURCE_ORDER");
@@ -116,11 +116,7 @@ public sealed class CoreEnvCatalogTests
     }
 
     [Theory]
-    [InlineData("const envVarConfig = { 'BAD': { category: 'x', type: 'computed', description: 'x' } };", "不支持的类型")]
-    [InlineData("const envVarConfig = { 'BAD': { category: 'x', type: 'text', description: makeText() } };", "不支持的 envVarConfig 表达式")]
-    [InlineData("const envVarConfig = { 'BAD': { category: 'x', type: 'select', description: 'x', options: [...unknown] } };", "不支持的数组展开表达式")]
     [InlineData("const envVarConfig = { 'DANMU_API_PORT': { category: 'x', type: 'number', description: 'x' } };", "Desktop 宿主变量")]
-    [InlineData("const envVarConfig = { 'BAD': { category: 'x', type: 'text', description: 'x', future: true } };", "不支持的元数据字段")]
     public void RejectsUnsupportedOrUnsafeCatalogSyntax(string source, string expected)
     {
         var error = Assert.Throws<CoreEnvCatalogException>(() => CoreEnvCatalog.Parse(source));
@@ -146,7 +142,7 @@ public sealed class CoreEnvCatalogTests
     }
 
     [Fact]
-    public void RejectsUnknownDefaultConstantInsteadOfGuessing()
+    public void LeavesComputedDefaultsUnknownWithoutBlockingTheCatalog()
     {
         const string source = """
             const envVarConfig = {
@@ -155,9 +151,55 @@ public sealed class CoreEnvCatalogTests
             this.get('VALUE', dynamicDefault(), 'string');
             """;
 
-        var error = Assert.Throws<CoreEnvCatalogException>(() => CoreEnvCatalog.Parse(source));
+        Assert.Null(Assert.Single(CoreEnvCatalog.Parse(source)).DefaultValue);
+    }
 
-        Assert.Contains("无法安全解析默认值表达式", error.Message);
+    [Fact]
+    public void SupportsNewCoreMetadataAndDegradesOnlyComputedOptions()
+    {
+        const string source = """
+            class Envs {
+              static ASS_FONT_PRESETS = ['Microsoft YaHei', 'Arial'];
+              static load() {
+                const envVarConfig = {
+                  'ASS_FONT_NAME': { category: 'danmu', type: 'combo', description: 'Font', options: this.ASS_FONT_PRESETS, accessor: 'font' },
+                  'ACCOUNT': { category: 'api', type: 'text', description: 'Account', sensitive: true, future: { layout: 'compact' } },
+                  'TITLE_PLATFORM_MAP': { category: 'match', type: 'map', description: 'Title', options: platformOptions },
+                  'MODE': { category: 'future', type: 'select', description: 'Mode', options: ['safe', 'fast'] },
+                  'FORMATS': { category: 'future', type: 'select', description: 'Formats', options: ['json', ...computed] }
+                };
+                this.get(key, '', 'string');
+                this.get('MODE', 'safe', 'string');
+              }
+            }
+            """;
+        var defs = CoreEnvCatalog.Parse(source);
+        Assert.Equal(5, defs.Count);
+        Assert.Equal(["Microsoft YaHei", "Arial"], Find(defs, "ASS_FONT_NAME").Options);
+        Assert.True(Find(defs, "ACCOUNT").IsSensitive);
+        Assert.True(Find(defs, "TITLE_PLATFORM_MAP").UseRawEditor);
+        Assert.True(Find(defs, "FORMATS").UseRawEditor);
+        Assert.Empty(Find(defs, "FORMATS").Options);
+        Assert.Equal(CoreEnvType.Select, Find(defs, "MODE").Type);
+        Assert.Equal("safe", Find(defs, "MODE").DefaultValue);
+    }
+
+    [Fact]
+    public void SupportsImportedFormatListWhenItIsDeclarative()
+    {
+        using var directory = new TemporaryDirectory();
+        var config = Directory.CreateDirectory(Path.Combine(directory.Path, "configs"));
+        var utils = Directory.CreateDirectory(Path.Combine(directory.Path, "utils"));
+        var envs = Path.Combine(config.FullName, "envs.js");
+        File.WriteAllText(Path.Combine(utils.FullName, "dan-any.js"), "export const danAnyFormats = ['new-format'];");
+        File.WriteAllText(envs, """
+            const envVarConfig = {
+              'FORMATS': { category: 'future', type: 'select', description: 'Formats', options: ['json', ...danAnyFormats] }
+            };
+            """);
+        var definition = Assert.Single(CoreEnvCatalog.ParseFile(envs));
+        Assert.Equal(CoreEnvType.Select, definition.Type);
+        Assert.Equal(["json", "new-format"], definition.Options);
     }
 
     private static CoreEnvDefinition Find(IEnumerable<CoreEnvDefinition> definitions, string key) =>

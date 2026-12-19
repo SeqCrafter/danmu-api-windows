@@ -98,6 +98,7 @@ public sealed partial class CorePageViewModel : ViewModelBase
     private readonly RuntimePreparationService? _preparation;
     private readonly ICorePullRequestManagementService? _pullRequestManagement;
     private readonly IActiveCoreVariantStore? _activeVariant;
+    private readonly Func<ManagedCoreVariant?>? _readRuntimeVariant;
     private readonly Func<ManagedCoreVariant, CancellationToken, Task<RuntimeVariantSwitchResult>>? _runtimeVariantSwitch;
     private readonly List<GithubPullRequest> _selectedPullRequests = [];
     private CoreDependencyHealth _coreDependencyHealth = CoreDependencyHealth.Unknown;
@@ -207,7 +208,8 @@ public sealed partial class CorePageViewModel : ViewModelBase
         RuntimePreparationService? preparation = null,
         ICorePullRequestManagementService? pullRequestManagement = null,
         IActiveCoreVariantStore? activeVariant = null,
-        Func<ManagedCoreVariant, CancellationToken, Task<RuntimeVariantSwitchResult>>? runtimeVariantSwitch = null)
+        Func<ManagedCoreVariant, CancellationToken, Task<RuntimeVariantSwitchResult>>? runtimeVariantSwitch = null,
+        Func<ManagedCoreVariant?>? readRuntimeVariant = null)
     {
         _verifyDependencies = verifyDependencies;
         _management = management ?? throw new ArgumentNullException(nameof(management));
@@ -223,6 +225,7 @@ public sealed partial class CorePageViewModel : ViewModelBase
         _githubTokenConfiguration = githubTokenConfiguration ?? throw new ArgumentNullException(nameof(githubTokenConfiguration));
         _pullRequestManagement = pullRequestManagement;
         _activeVariant = activeVariant;
+        _readRuntimeVariant = readRuntimeVariant ?? (activeVariant is null ? null : activeVariant.Read);
         _runtimeVariantSwitch = runtimeVariantSwitch;
         _uiContext = SynchronizationContext.Current;
         if (preparation is not null)
@@ -237,8 +240,16 @@ public sealed partial class CorePageViewModel : ViewModelBase
             new(ManagedCoreVariant.Dev, "开发核心", "\uE896", "lilixu3/danmu_api", "开发上游，新特性验证用"),
             new(ManagedCoreVariant.Custom, "自定义核心", "\uE943", "自选仓库", "自选仓库的提交或本地 PR 组合"),
         ];
+        try
+        {
+            _selectedVariant = _readRuntimeVariant?.Invoke() ?? ManagedCoreVariant.Stable;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException)
+        {
+            _diagnostics.Record("恢复运行核心选择失败", error);
+        }
+        _selectedVariantOption = VariantOptions.Single(option => option.Value == _selectedVariant);
         SyncVariantSelection();
-        _selectedVariantOption = VariantOptions[0];
         _installation = _management.Inspect(_selectedVariant);
         _history = _management.GetHistory(_selectedVariant);
     }
@@ -399,9 +410,9 @@ public sealed partial class CorePageViewModel : ViewModelBase
 
             try
             {
-                return _activeVariant.Read() != SelectedVariant;
+                return _readRuntimeVariant?.Invoke() != SelectedVariant;
             }
-            catch (IOException error)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException)
             {
                 _diagnostics.Record("读取运行核心选择失败", error);
                 return false;

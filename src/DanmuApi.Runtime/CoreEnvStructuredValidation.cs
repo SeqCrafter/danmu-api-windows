@@ -6,7 +6,7 @@ public static class CoreEnvStructuredValidation
 {
     public static void Validate(CoreEnvDefinition definition, string value)
     {
-        if (value.Length == 0)
+        if (value.Length == 0 || definition.UseRawEditor)
         {
             return;
         }

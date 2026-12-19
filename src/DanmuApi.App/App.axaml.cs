@@ -569,7 +569,8 @@ public partial class App : Application
             provider.GetRequiredService<RuntimePreparationService>(),
             provider.GetRequiredService<ICorePullRequestManagementService>(),
             provider.GetRequiredService<IActiveCoreVariantStore>(),
-            provider.GetRequiredService<IRuntimeVariantSwitchService>().SwitchAsync));
+            provider.GetRequiredService<IRuntimeVariantSwitchService>().SwitchAsync,
+            () => ReadManagedVariant(provider.GetRequiredService<ISettingsStore>(), provider.GetRequiredService<AppPaths>())));
         services.AddSingleton<ConfigurationPageViewModel>(provider => new ConfigurationPageViewModel(
             provider.GetRequiredService<AppPaths>(),
             provider.GetRequiredService<ISettingsStore>(),

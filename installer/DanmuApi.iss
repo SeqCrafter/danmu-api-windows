@@ -39,8 +39,10 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
 RestartApplications=no
+#ifndef UnsignedForkBuild
 SignTool=DanmuSign
 SignedUninstaller=yes
+#endif
 ; 每次安装都写日志。旧文案让人“查看安装日志”，但双击安装默认不产生日志，失败后无从排查。
 SetupLogging=yes
 

@@ -36,7 +36,8 @@ public sealed record CoreEnvDefinition(
     string? DefaultValue,
     bool IsSensitive,
     bool IsAdministratorManaged,
-    CoreEnvApplyMode ApplyMode = CoreEnvApplyMode.HotReload);
+    CoreEnvApplyMode ApplyMode = CoreEnvApplyMode.HotReload,
+    bool UseRawEditor = false);
 
 public sealed record CoreEnvValueState(
     CoreEnvDefinition Definition,

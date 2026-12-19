@@ -28,35 +28,10 @@ public static class CoreEnvCatalog
     private static readonly Regex KeyPattern = new(
         @"^[A-Z][A-Z0-9_]*$",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
-    private static readonly HashSet<string> SupportedFields = new(StringComparer.Ordinal)
-    {
-        "category",
-        "type",
-        "description",
-        "options",
-        "sources",
-        "min",
-        "max",
-        "encrypt",
-    };
-    private static readonly string[] StaticArrayNames =
-    [
-        "ALLOWED_SOURCES",
-        "ALLOWED_PLATFORMS",
-        "VOD_ALLOWED_PLATFORMS",
-        "MERGE_ALLOWED_SOURCES",
-    ];
-    private static readonly IReadOnlyList<object?> DanAnyFormats =
-    [
-        "artplayer.json",
-        "baha.json",
-        "bili.xml",
-        "danuni.json",
-        "danuni.binpb",
-        "ddplay.json",
-        "dplayer.json",
-        "vod.json",
-    ];
+    private static readonly Regex ArrayDeclaration = new(
+        @"(?m)^\s*(?<kind>static|(?:export\s+)?const)\s+(?<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\[",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly object Unresolved = new();
 
     /// <summary>匹配 <c>load()</c> 体里的 <c>this.get(</c> 与 <c>this.resolveXxx(</c> 调用。</summary>
     private static readonly Regex LoadCallPattern = new(
@@ -81,10 +56,22 @@ public static class CoreEnvCatalog
             throw new FileNotFoundException($"核心环境变量定义文件不存在：{path}", path);
         }
 
-        return Parse(StrictUtf8.GetString(File.ReadAllBytes(path)));
+        var source = StrictUtf8.GetString(File.ReadAllBytes(path));
+        var symbols = new Dictionary<string, object?>(StringComparer.Ordinal);
+        // Resolve the core's known format import as data, not by executing an installed core.
+        var formatPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "..", "utils", "dan-any.js");
+        if (File.Exists(formatPath))
+        {
+            ReadStaticSymbols(StrictUtf8.GetString(File.ReadAllBytes(formatPath)), symbols, "danAnyFormats");
+        }
+
+        return Parse(source, symbols);
     }
 
-    public static IReadOnlyList<CoreEnvDefinition> Parse(string source)
+    public static IReadOnlyList<CoreEnvDefinition> Parse(string source) =>
+        Parse(source, new Dictionary<string, object?>(StringComparer.Ordinal));
+
+    private static IReadOnlyList<CoreEnvDefinition> Parse(string source, Dictionary<string, object?> symbols)
     {
         ArgumentNullException.ThrowIfNull(source);
         var declaration = CatalogDeclaration.Match(source);
@@ -93,7 +80,7 @@ public static class CoreEnvCatalog
             throw Failure(source, "envs.js 缺少 envVarConfig 定义", 0);
         }
 
-        var symbols = ReadStaticSymbols(source);
+        ReadStaticSymbols(source, symbols);
         var parser = new JsValueParser(source, declaration.Index + declaration.Length, symbols);
         var parsed = parser.ParseValue();
         if (parsed is not Dictionary<string, object?> catalog || catalog.Count == 0)
@@ -121,17 +108,17 @@ public static class CoreEnvCatalog
                 throw Failure(source, $"变量 {key} 的定义不是对象", keyIndex);
             }
 
-            var unknownField = metadata.Keys.FirstOrDefault(field => !SupportedFields.Contains(field));
-            if (unknownField is not null)
-            {
-                throw Failure(source, $"变量 {key} 包含不支持的元数据字段：{unknownField}", keyIndex);
-            }
-
             var category = RequiredString(source, metadata, key, "category", keyIndex);
-            var type = ParseType(source, RequiredString(source, metadata, key, "type", keyIndex), key, keyIndex);
+            var type = ParseType(RequiredString(source, metadata, key, "type", keyIndex));
             var description = RequiredString(source, metadata, key, "description", keyIndex);
             var options = ReadStringList(source, metadata, key, "options", keyIndex);
             var sources = ReadStringList(source, metadata, key, "sources", keyIndex);
+            var rawEditor = ((type is CoreEnvType.Select or CoreEnvType.MultiSelect) && options.Count == 0) ||
+                HasUnresolvedList(metadata, "options") || HasUnresolvedList(metadata, "sources");
+            if (rawEditor)
+            {
+                type = CoreEnvType.Text;
+            }
             var minimum = ReadNumber(source, metadata, key, "min", keyIndex);
             var maximum = ReadNumber(source, metadata, key, "max", keyIndex);
             if (minimum is not null && maximum is not null && minimum > maximum)
@@ -140,7 +127,8 @@ public static class CoreEnvCatalog
             }
 
             getMetadata.TryGetValue(key, out var access);
-            var encrypted = ReadBoolean(source, metadata, key, "encrypt", keyIndex) == true;
+            var encrypted = ReadBoolean(source, metadata, key, "encrypt", keyIndex) == true ||
+                ReadBoolean(source, metadata, key, "sensitive", keyIndex) == true;
             definitions.Add(new CoreEnvDefinition(
                 key,
                 category,
@@ -153,7 +141,7 @@ public static class CoreEnvCatalog
                 access?.DefaultValue,
                 encrypted || access?.Encrypted == true || CoreEnvDefinitionRules.IsSensitiveName(key),
                 key.Equals("ADMIN_TOKEN", StringComparison.Ordinal),
-                CoreEnvApplyMode.HotReload));
+                CoreEnvApplyMode.HotReload, rawEditor));
         }
 
         return OrderByCoreReadOrder(source, definitions);
@@ -255,36 +243,34 @@ public static class CoreEnvCatalog
         return result;
     }
 
-    private static Dictionary<string, object?> ReadStaticSymbols(string source)
+    private static void ReadStaticSymbols(string source, Dictionary<string, object?> symbols, string? onlyName = null)
     {
-        var symbols = new Dictionary<string, object?>(StringComparer.Ordinal)
+        foreach (Match declaration in ArrayDeclaration.Matches(source))
         {
-            ["danAnyFormats"] = DanAnyFormats,
-        };
-
-        foreach (var name in StaticArrayNames)
-        {
-            var declaration = Regex.Match(
-                source,
-                $@"\bstatic\s+{Regex.Escape(name)}\s*=",
-                RegexOptions.CultureInvariant);
-            if (!declaration.Success)
+            var name = declaration.Groups["name"].Value;
+            if (onlyName is not null && name != onlyName)
             {
                 continue;
             }
 
-            var parser = new JsValueParser(source, declaration.Index + declaration.Length, symbols);
-            var value = parser.ParseValue();
-            if (value is not IReadOnlyList<object?>)
+            try
             {
-                throw Failure(source, $"静态常量 {name} 必须是数组", declaration.Index);
+                var parser = new JsValueParser(source, declaration.Index + declaration.Length - 1, symbols);
+                var value = parser.ParseValue();
+                if (declaration.Groups["kind"].Value == "static")
+                {
+                    symbols[$"this.{name}"] = value;
+                }
+                else
+                {
+                    symbols[name] = value;
+                }
             }
-
-            symbols[$"this.{name}"] = value;
-            symbols[name] = value;
+            catch (CoreEnvCatalogException)
+            {
+                // Unrelated computed constants are not required to open the configuration page.
+            }
         }
-
-        return symbols;
     }
 
     private static IReadOnlyList<string> InferSources(
@@ -302,9 +288,10 @@ public static class CoreEnvCatalog
             "AUTO_MATCH_MAPPING_TABLE" => "this.ALLOWED_PLATFORMS",
             _ => null,
         };
-        return symbol is null || !symbols.TryGetValue(symbol, out var value)
-            ? Array.Empty<string>()
-            : SanitizeStrings((IEnumerable)value!);
+        return symbol is not null && symbols.TryGetValue(symbol, out var value) &&
+            value is IReadOnlyList<object?> list && list.All(item => item is string)
+            ? SanitizeStrings(list)
+            : Array.Empty<string>();
     }
 
     private static Dictionary<string, GetMetadata> ReadGetMetadata(string source)
@@ -333,6 +320,13 @@ public static class CoreEnvCatalog
                 throw Failure(source, "this.get 调用缺少变量名或默认值", index);
             }
 
+            var keyExpression = call.Arguments[0].Text(source).TrimStart();
+            if (keyExpression.Length == 0 || keyExpression[0] is not ('\'' or '"' or '`'))
+            {
+                // Helper methods can read a key supplied by their caller.
+                continue;
+            }
+
             var key = EvaluateStringLiteral(source, call.Arguments[0]);
             if (!KeyPattern.IsMatch(key))
             {
@@ -351,9 +345,18 @@ public static class CoreEnvCatalog
                 continue;
             }
 
-            result[key] = new GetMetadata(
-                EvaluateDefault(source, call.Arguments[1], new HashSet<string>(StringComparer.Ordinal)),
-                encrypted);
+            string? defaultValue;
+            try
+            {
+                defaultValue = EvaluateDefault(source, call.Arguments[1], new HashSet<string>(StringComparer.Ordinal));
+            }
+            catch (CoreEnvCatalogException)
+            {
+                // A computed default belongs to the core. An unknown default is not an empty one.
+                defaultValue = null;
+            }
+
+            result[key] = new GetMetadata(defaultValue, encrypted);
         }
 
         return result;
@@ -596,7 +599,7 @@ public static class CoreEnvCatalog
         string field,
         int index)
     {
-        if (!metadata.TryGetValue(field, out var raw))
+        if (!metadata.TryGetValue(field, out var raw) || HasUnresolvedList(metadata, field))
         {
             return Array.Empty<string>();
         }
@@ -621,6 +624,11 @@ public static class CoreEnvCatalog
             throw Failure(source, $"变量 {key} 的 {field} 非法：{error.Message}", index);
         }
     }
+
+    private static bool HasUnresolvedList(IReadOnlyDictionary<string, object?> metadata, string field) =>
+        metadata.TryGetValue(field, out var raw) &&
+        (ReferenceEquals(raw, Unresolved) ||
+         raw is IReadOnlyList<object?> list && list.Any(item => ReferenceEquals(item, Unresolved)));
 
     private static IReadOnlyList<string> SanitizeStrings(IEnumerable values)
     {
@@ -685,16 +693,16 @@ public static class CoreEnvCatalog
         throw Failure(source, $"变量 {key} 的 {field} 必须是布尔值", index);
     }
 
-    private static CoreEnvType ParseType(string source, string type, string key, int index) =>
+    private static CoreEnvType ParseType(string type) =>
         type.Trim().ToLowerInvariant() switch
         {
-            "text" or "string" => CoreEnvType.Text,
+            "text" or "string" or "combo" => CoreEnvType.Text,
             "number" or "int" or "integer" => CoreEnvType.Number,
             "boolean" or "bool" => CoreEnvType.Boolean,
             "select" => CoreEnvType.Select,
             "multi-select" or "multiselect" => CoreEnvType.MultiSelect,
             "map" => CoreEnvType.Map,
-            _ => throw Failure(source, $"变量 {key} 使用了不支持的类型：{type}", index),
+            _ => CoreEnvType.Text,
         };
 
     private static int FindCatalogKey(string source, int start, string key)
@@ -769,7 +777,7 @@ public static class CoreEnvCatalog
         return new CoreEnvCatalogException(message, line, column);
     }
 
-    private sealed record GetMetadata(string DefaultValue, bool Encrypted);
+    private sealed record GetMetadata(string? DefaultValue, bool Encrypted);
 
     private sealed record ParsedCall(IReadOnlyList<Segment> Arguments, int EndIndex);
 
@@ -862,19 +870,20 @@ public static class CoreEnvCatalog
             {
                 if (_source.AsSpan(_index).StartsWith("...", StringComparison.Ordinal))
                 {
-                    var spreadIndex = _index;
                     _index += 3;
                     var identifier = ParseIdentifier();
                     if (!_symbols.TryGetValue(identifier, out var expanded) ||
                         expanded is not IEnumerable values ||
                         expanded is string)
                     {
-                        throw Failure(_source, $"不支持的数组展开表达式：{identifier}", spreadIndex);
+                        result.Add(Unresolved);
                     }
-
-                    foreach (var value in values)
+                    else
                     {
-                        result.Add(value);
+                        foreach (var value in values)
+                        {
+                            result.Add(value);
+                        }
                     }
                 }
                 else
@@ -989,7 +998,6 @@ public static class CoreEnvCatalog
 
         private object? ParseIdentifierValue()
         {
-            var start = _index;
             var identifier = ParseIdentifier();
             return identifier switch
             {
@@ -997,7 +1005,7 @@ public static class CoreEnvCatalog
                 "false" => false,
                 "null" => null,
                 _ when _symbols.TryGetValue(identifier, out var value) => value,
-                _ => throw Failure(_source, $"不支持的 envVarConfig 表达式：{identifier}", start),
+                _ => Unresolved,
             };
         }
 

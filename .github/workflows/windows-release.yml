@@ -1,0 +1,136 @@
+name: Windows build and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/checkout@v4
+        with:
+          repository: huangxd-/danmu_api
+          ref: a97dc44fc9002182b53dfd49f8758bbb09dddbfb
+          path: reference/core-danmu-api-main
+      - name: Config and active-core regressions
+        shell: pwsh
+        run: |
+          dotnet test src/DanmuApi.Tests -c Release -r win-x64 --filter 'FullyQualifiedName~CoreEnvCatalogTests|FullyQualifiedName~CoreEnvRepositoryTests|FullyQualifiedName~ConfigurationPageViewModelTests|FullyQualifiedName~CorePageViewModelTests|FullyQualifiedName~RuntimeVariantSwitchServiceTests'
+
+  package:
+    needs: test
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            digest: b6c67c3106f91de43cda9c4b9a6643922b6bcb3071db9c5512462507b238326e
+          - arch: x86
+            digest: e31164756f41be4bf9cc1129eb5143d9919e32bf3ef14b3195c2ee4c7a61c7da
+          - arch: arm64
+            digest: 1a8c61a86f1ff0f61668a9e2dee81241e4fabb4d6d1123c9af47a996d7ddfc46
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Package verified dependencies and newly built desktop app
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          BASE_SHA256: ${{ matrix.digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          $rid = "win-$env:ARCH"
+          $base = Join-Path $env:RUNNER_TEMP 'upstream-portable'
+          $zip = [IO.Path]::ChangeExtension($base, '.zip')
+          $out = Join-Path $env:RUNNER_TEMP 'release-assets'
+          $publish = Join-Path $env:RUNNER_TEMP 'fork-publish'
+          $url = "https://github.com/lilixu3/danmu-api-windows/releases/download/v0.5.36/DanmuApi-0.5.36-$rid-portable.zip"
+          curl.exe --fail --location --retry 3 --output $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream dependency download failed' }
+          if ((Get-FileHash $zip).Hash.ToLowerInvariant() -cne $env:BASE_SHA256) { throw 'Upstream dependency hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $base
+          dotnet publish src/DanmuApi.App -c Release -r $rid --self-contained true -o $publish
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed' }
+          $exe = Join-Path $publish 'DanmuApi.App.exe'
+          if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) { throw 'Desktop version mismatch' }
+          foreach ($path in @('runtime-bundle', 'git')) {
+            Copy-Item -LiteralPath (Join-Path $base $path) -Destination $publish -Recurse
+          }
+          & ./build/New-OutboundRuntimeBundle.ps1 -BaseBundle (Join-Path $publish 'runtime-bundle') -Arch $env:ARCH -ValidateOnly
+          if (-not (Test-Path (Join-Path $publish 'git/cmd/git.exe'))) { throw 'MinGit is missing' }
+          if ($env:ARCH -ne 'arm64') {
+            $nodeVersion = & (Join-Path $publish 'runtime-bundle/node.exe') --version
+            if ($LASTEXITCODE -ne 0 -or $nodeVersion -ne "v$(([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.DanmuBundledNodeVersion)") { throw 'Packaged Node runtime mismatch' }
+            & (Join-Path $publish 'git/cmd/git.exe') --version
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged MinGit failed to start' }
+          }
+          New-Item -ItemType Directory $out | Out-Null
+          $appFiles = @(Get-ChildItem $publish -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object FullName)
+          Compress-Archive -LiteralPath ($appFiles + @((Join-Path $publish 'runtime-bundle'), (Join-Path $publish 'git'))) -DestinationPath (Join-Path $out "DanmuApi-$version-$rid-portable.zip")
+
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          & $iscc "/DSourceDir=$publish" "/DOutputRoot=$out" "/DAppVersion=$version" "/DArchName=$env:ARCH" /DUnsignedForkBuild installer/DanmuApi.iss
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $out "DanmuApi-$version-$rid-setup.exe"))) { throw 'Installer build failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-win-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    if: github.repository == 'SeqCrafter/danmu-api-windows' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Release Danmu API Windows v0.5.37'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-win-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish the exact tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Directory.Build.props)"
+          test "$version" = 0.5.37
+          tag="v$version"
+          cd release-assets
+          for arch in x64 x86 arm64; do
+            test -s "DanmuApi-$version-win-$arch-portable.zip"
+            test -s "DanmuApi-$version-win-$arch-setup.exe"
+          done
+          sha256sum *.exe *.zip > SHA256SUMS.txt
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists; refusing to overwrite it"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists; refusing to reuse it"
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file ../docs/releases/v0.5.37-fork.md ./*.exe ./*.zip SHA256SUMS.txt
+          gh release view "$tag" --json isDraft,assets,url --jq 'select(.isDraft | not) | {url, asset_count: (.assets | length)}'
