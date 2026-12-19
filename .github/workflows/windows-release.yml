@@ -27,7 +27,7 @@ jobs:
       - name: Config and active-core regressions
         shell: pwsh
         run: |
-          dotnet test src/DanmuApi.Tests -c Release -r win-x64 --filter 'FullyQualifiedName~CoreEnvCatalogTests|FullyQualifiedName~CoreEnvRepositoryTests|FullyQualifiedName~ConfigurationPageViewModelTests|FullyQualifiedName~CorePageViewModelTests|FullyQualifiedName~RuntimeVariantSwitchServiceTests'
+          dotnet test src/DanmuApi.Tests -c Release --filter 'FullyQualifiedName~CoreEnvCatalogTests|FullyQualifiedName~CoreEnvRepositoryTests|FullyQualifiedName~ConfigurationPageViewModelTests|FullyQualifiedName~CorePageViewModelTests|FullyQualifiedName~RuntimeVariantSwitchServiceTests'
 
   package:
     needs: test
