@@ -54,6 +54,15 @@ $restoreArgs=@(); if($env:DANMU_SKIP_RESTORE -eq '1'){$restoreArgs=@('--no-resto
 & $Dotnet publish (Join-Path $root 'src\DanmuApi.App\DanmuApi.App.csproj') -c Release --runtime $Arch --self-contained true -p:PublishTrimmed=false -p:BuiltInComInteropSupport=true -p:PublishReadyToRun=false "-p:PublishDir=$publish\" @restoreArgs
 if($LASTEXITCODE -ne 0){throw 'Publish failed'}
 if(-not(Test-Path (Join-Path $RuntimeBundle 'node.exe')) -or -not(Test-Path (Join-Path $RuntimeBundle 'SHA256SUMS.txt'))){throw 'Required runtime bundle is incomplete'}
+# 旧核心仍声明 @dan-uni/dan-any ^2.3.9；内置 v3 包必须带 compat 转发入口，缺件拒绝发布。
+& (Join-Path $PSScriptRoot 'Add-DanAnyCompatBridge.ps1') -NodeModulesDirectory (Join-Path $RuntimeBundle 'nodejs-project\node_modules') -Validate
+# 随包依赖清单与锁文件必须和仓库正本一致；旧 base bundle 不包含 1.22 核心所需依赖。
+foreach($manifestName in @('package.json','package-lock.json')){
+  $bundleManifest=Join-Path $RuntimeBundle ('nodejs-project\'+$manifestName)
+  $repoManifest=Join-Path $root ('runtime\node-host\'+$manifestName)
+  if(-not(Test-Path -LiteralPath $bundleManifest -PathType Leaf)){throw ('Runtime bundle is missing dependency manifest: '+$manifestName)}
+  if((Get-FileHash -LiteralPath $bundleManifest -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $repoManifest -Algorithm SHA256).Hash){throw ('Runtime bundle dependency manifest differs from repository: '+$manifestName)}
+}
 # Directory.Build.props declares the Node version this host was built against; the same value is
 # compiled into DanmuApi.Core and asserted against node.exe at start-up.
 $nodeVersion=if($NodeVersion){$NodeVersion}else{[string]$props.Project.PropertyGroup.DanmuBundledNodeVersion}
@@ -93,13 +102,13 @@ Copy-Item -LiteralPath $gitRoot -Destination (Join-Path $publish 'git') -Recurse
 if($LASTEXITCODE -ne 0){throw 'Stamping the official Node runtime failed'}
 & (Join-Path $PSScriptRoot 'New-RuntimeBuildIdentity.ps1') -RuntimeBundle (Join-Path $publish 'runtime-bundle') -NodeVersion $nodeVersion -Arch $nodeArch
 if($LASTEXITCODE -ne 0){throw 'Runtime build identity failed'}
-& (Join-Path $PSScriptRoot 'New-OutboundRuntimeBundle.ps1') -BaseBundle (Join-Path $publish 'runtime-bundle') -Arch $archName -ValidateOnly
+& (Join-Path $PSScriptRoot 'New-OutboundRuntimeBundle.ps1') -BaseBundle $publishedRuntime -Arch $archName -ValidateOnly -RequireNpm
 $signScript=Join-Path $PSScriptRoot 'Sign-WindowsFile.ps1'
 & $signScript -FilePath (Join-Path $publish 'DanmuApi.App.exe')
 & (Join-Path $PSScriptRoot 'Compile-WindowsInstaller.ps1') -InnoCompiler $InnoCompiler -SourceDirectory $publish -OutputDirectory $output -Version $version -ArchName $archName
 if(-not (Test-Path (Join-Path $output ('DanmuApi-'+$version+'-'+$Arch+'-setup.exe')))){throw 'Compiler returned without a completed installer'}
 # The exact same closed final tree is the input to the portable archive and installer.
-& (Join-Path $PSScriptRoot 'New-OutboundRuntimeBundle.ps1') -BaseBundle $publishedRuntime -Arch $archName -ValidateOnly
+& (Join-Path $PSScriptRoot 'New-OutboundRuntimeBundle.ps1') -BaseBundle $publishedRuntime -Arch $archName -ValidateOnly -RequireNpm
 $files=Get-ChildItem $publish -File | Where-Object {$_.Extension -in '.exe','.dll'}
 Compress-Archive -LiteralPath @($files.FullName + (Join-Path $publish 'runtime-bundle') + (Join-Path $publish 'git')) -DestinationPath (Join-Path $output ('DanmuApi-'+$version+'-'+$Arch+'-portable.zip'))
 & (Join-Path $PSScriptRoot 'New-UpdateManifest.ps1') -ReleaseDirectory $output -SigningIdentity $SigningIdentity -Version $version -Architecture $Arch

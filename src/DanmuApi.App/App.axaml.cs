@@ -34,6 +34,12 @@ public partial class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             var arguments = desktop.Args ?? [];
+            if (arguments.Length == 2 && arguments[0] == ApplicationUpdateWindowHost.Argument)
+            {
+                ApplicationUpdateWindowHost.Initialize(desktop, arguments[1]);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
             var isAutostart = AutostartManager.IsAutostartLaunch(arguments);
             var requestedCommand = ParseInstanceCommand(arguments);
 
@@ -316,6 +322,8 @@ public partial class App : Application
             provider.GetRequiredService<IOutboundSettingsStore>(),
             provider.GetRequiredService<IRuntimeController>(),
             provider.GetRequiredService<IAppDiagnostics>()));
+        services.AddSingleton<IProxyNodeProbeService, ProxyNodeProbeService>();
+        services.AddSingleton<NetworkSettingsViewModel>();
         services.AddSingleton<OutboundDirectViewModel>();
         services.AddSingleton(provider => new RuntimePreparationService((forceRepair, progress, cancellationToken) => Task.Run(() =>
         {
@@ -360,13 +368,19 @@ public partial class App : Application
             routePreferences: provider.GetRequiredService<IGithubRoutePreferenceStore>(),
             // 核心 zipball 走 api.github.com，已配置 Token 时必须用上（否则匿名 60/小时 会先耗尽）。
             tokenProvider: provider.GetRequiredService<IGithubTokenProvider>()));
-        services.AddSingleton<ICoreInstaller>(provider => new CoreInstaller(
+        services.AddSingleton(provider => new CoreNpmDependencySynchronizer(
+            Path.Combine(paths.RuntimeDirectory, "node.exe"), Path.Combine(paths.RuntimeDirectory, "npm-cli.zip"),
+            paths.CoreCacheDirectory, () => CoreDependencyService.NotBundledDependencyNames(
+                provider.GetRequiredService<RuntimePreparationService>().OptionalRedis is { Configured: true })));
+        services.AddSingleton(provider => new CoreInstaller(
             provider.GetRequiredService<AppPaths>().NodeProjectDirectory,
             provider.GetRequiredService<AppPaths>().CoreCacheDirectory,
             provider.GetRequiredService<IGithubFileDownloader>(),
             null,
             // 核心已装好但善后（历史归档/临时文件清理）失败时，不算安装失败，但必须留痕。
-            message => provider.GetRequiredService<IAppDiagnostics>().Record(message)));
+            message => provider.GetRequiredService<IAppDiagnostics>().Record(message),
+            provider.GetRequiredService<CoreNpmDependencySynchronizer>()));
+        services.AddSingleton<ICoreInstaller>(provider => provider.GetRequiredService<CoreInstaller>());
         services.AddSingleton<ICoreUpdateTimestampStore, SettingsCoreUpdateTimestampStore>();
         services.AddSingleton<ICoreUpdateDiscoveryStore>(provider => new SettingsCoreUpdateDiscoveryStore(
             provider.GetRequiredService<ISettingsStore>(),
@@ -460,7 +474,9 @@ public partial class App : Application
                         StartupTimeout: TimeSpan.FromSeconds(90));
                 },
                 provider.GetRequiredService<IRuntimeFirewall>(),
-                () => provider.GetRequiredService<RuntimePreparationService>().StartBlockedReason);
+                () => provider.GetRequiredService<RuntimePreparationService>().StartBlockedReason,
+                (config, ct) => provider.GetRequiredService<CoreInstaller>().CheckBeforeStartAsync(
+                    ManagedCoreVariantExtensions.ParseManagedVariant(config.Variant), ct));
         });
         services.AddSingleton<CoreManagementService>(provider => new CoreManagementService(
             provider.GetRequiredService<ICoreInstaller>(),

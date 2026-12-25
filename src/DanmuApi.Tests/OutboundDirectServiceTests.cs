@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +11,32 @@ namespace DanmuApi.Tests;
 
 public sealed class OutboundDirectServiceTests
 {
+    [Fact]
+    public async Task NetworkStatusRequiresHashOfExactSavedSettingsAndNeverReturnsProxySecretsInReason()
+    {
+        using var fixture = new Fixture();
+        fixture.Settings = fixture.Settings with { SchemaVersion = 2, Proxy = ProxySettings.Empty with
+        {
+            Nodes = new[] { new ProxyNode("one", "Local fixture", "http", "proxy.test", 8080, "user", "private-password") },
+            Rules = new Dictionary<string, string> { ["douban"] = "node:one" },
+        } };
+        fixture.Store.Write(fixture.Settings);
+        var status = new JsonObject
+        {
+            ["schemaVersion"] = 2, ["status"] = "ready", ["reason"] = "", ["nodePid"] = Fixture.NodePid,
+            ["helperPid"] = Fixture.HelperPid, ["runtimeIdentity"] = Fixture.Identity,
+            ["heartbeatUnixMs"] = fixture.Clock.GetUtcNow().ToUnixTimeMilliseconds(),
+            ["config"] = JsonNode.Parse(JsonSerializer.Serialize(fixture.Settings with { SchemaVersion = 1, Proxy = null })),
+            ["configHash"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(fixture.Store.SettingsPath))).ToLowerInvariant(),
+        };
+        File.WriteAllText(fixture.StatusPath, status.ToJsonString());
+        var result = await fixture.Service.RefreshAsync(); Assert.Equal("ready", result.Status); Assert.True(result.Applied);
+        Assert.Equal("private-password", Assert.Single(result.Settings!.Proxy!.Nodes).Password); Assert.DoesNotContain("private-password", result.Reason);
+        // The same parsed settings with different bytes have not been acknowledged by Node yet.
+        File.AppendAllText(fixture.Store.SettingsPath, " ");
+        var stale = await fixture.Service.RefreshAsync(); Assert.False(stale.Applied); Assert.NotEqual("ready", stale.Status);
+    }
+
     [Fact]
     public async Task ReadyRequiresAuthenticatedHealthAndExposesNoPrivateSession()
     {
@@ -568,8 +594,15 @@ public sealed class OutboundDirectServiceTests
     {
         using var fixture = new Fixture();
         var healthCount = 0;
-        var seen = new List<OutboundDirectSnapshot>();
-        fixture.Service.Changed += (_, snapshot) => seen.Add(snapshot);
+        // Restart queues a second refresh that may publish after the first RefreshAsync returns.
+        var seen = new ConcurrentQueue<OutboundDirectSnapshot>();
+        var restarted = new TaskCompletionSource<OutboundDirectSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Service.Changed += (_, snapshot) =>
+        {
+            seen.Enqueue(snapshot);
+            if (snapshot.RuntimeEpoch >= 2 && snapshot.Status is "ready" or "failed")
+                restarted.TrySetResult(snapshot);
+        };
         fixture.Handler.Health = _ =>
         {
             if (++healthCount == 1)
@@ -580,6 +613,8 @@ public sealed class OutboundDirectServiceTests
             return Fixture.JsonResponse(Fixture.HealthJson());
         };
         var returned = await fixture.Service.RefreshAsync();
+        var verified = await restarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ready", verified.Status);
         Assert.DoesNotContain(seen, snapshot => snapshot.Status == "ready" && snapshot.RuntimeEpoch == 0);
         Assert.True(returned.RuntimeEpoch >= 2);
         Assert.Equal(fixture.Service.Snapshot.RuntimeEpoch, returned.RuntimeEpoch);
