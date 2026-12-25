@@ -100,7 +100,7 @@ jobs:
   release:
     needs: package
     runs-on: ubuntu-latest
-    if: github.repository == 'SeqCrafter/danmu-api-windows' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Release Danmu API Windows v0.5.37'
+    if: github.repository == 'SeqCrafter/danmu-api-windows' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Merge remote-tracking branch ''upstream/main'''
     permissions:
       contents: write
     steps:
@@ -117,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Directory.Build.props)"
-          test "$version" = 0.5.37
+          test "$version" = 0.5.38
           tag="v$version"
           cd release-assets
           for arch in x64 x86 arm64; do
@@ -134,5 +134,5 @@ jobs:
             exit 1
           fi
           gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
-          gh release create "$tag" --verify-tag --title "$tag" --notes-file ../docs/releases/v0.5.37-fork.md ./*.exe ./*.zip SHA256SUMS.txt
+          gh release create "$tag" --verify-tag --title "$tag" --notes-file ../docs/releases/v0.5.38-fork.md ./*.exe ./*.zip SHA256SUMS.txt
           gh release view "$tag" --json isDraft,assets,url --jq 'select(.isDraft | not) | {url, asset_count: (.assets | length)}'
