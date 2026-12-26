@@ -116,6 +116,21 @@ public static class CoreEnvCatalog
         {
             ["danAnyFormats"] = DetectDanAnyFormats(path),
         };
+        // Resolve the core's known format import as data, not by executing an installed core.
+        // A fully static export is what the core actually offers, so it wins over the
+        // generation-detected list; a computed one (current cores derive it from the
+        // adapter catalog) contains Unresolved and is skipped by ReadStaticSymbols,
+        // keeping the detected list. An empty static list must not erase it either.
+        var formatPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "..", "utils", "dan-any.js");
+        if (File.Exists(formatPath))
+        {
+            var detected = symbols["danAnyFormats"];
+            ReadStaticSymbols(StrictUtf8.GetString(File.ReadAllBytes(formatPath)), symbols, "danAnyFormats");
+            if (symbols["danAnyFormats"] is IReadOnlyList<object?> declared && declared.Count == 0)
+            {
+                symbols["danAnyFormats"] = detected;
+            }
+        }
 
         return Parse(source, symbols, environment);
     }
@@ -238,7 +253,8 @@ public static class CoreEnvCatalog
             var description = RequiredString(source, metadata, key, "description", keyIndex);
             var options = ReadStringList(source, metadata, key, "options", keyIndex);
             var sources = ReadStringList(source, metadata, key, "sources", keyIndex);
-            var rawEditor = ((type is CoreEnvType.Select or CoreEnvType.MultiSelect) && options.Count == 0) ||
+            var rawEditor = ((type is CoreEnvType.Select or CoreEnvType.MultiSelect or
+                    CoreEnvType.Map or CoreEnvType.Combo) && options.Count == 0) ||
                 HasUnresolvedList(metadata, "options") || HasUnresolvedList(metadata, "sources");
             if (rawEditor)
             {
@@ -849,17 +865,11 @@ public static class CoreEnvCatalog
 
         try
         {
-            var result = SanitizeStrings(values);
-            // An empty resolved list (e.g. platformOptions computed from an empty
-            // environment in tests) is not an error: the caller degrades such
-            // options to a raw text editor via UseRawEditor. Only a literally
-            // empty array literal in the core source is a catalog error.
-            if (result.Count == 0 && raw is IReadOnlyList<object?> resolved && resolved.Count == 0)
-            {
-                throw new FormatException("数组不能为空");
-            }
-
-            return result;
+            // An empty list is not a catalog error: a computed list can resolve
+            // empty (e.g. platformOptions when no platform is configured yet),
+            // and the caller degrades option-less select/map/combo variables to
+            // a raw text editor via UseRawEditor instead of blocking the page.
+            return SanitizeStrings(values);
         }
         catch (FormatException error)
         {

@@ -37,11 +37,11 @@ jobs:
       matrix:
         include:
           - arch: x64
-            digest: b6c67c3106f91de43cda9c4b9a6643922b6bcb3071db9c5512462507b238326e
+            digest: 076f2074bc2e2f741e627a198b93ccdc4dd8e8727884eefaf4047195d241c5c7
           - arch: x86
-            digest: e31164756f41be4bf9cc1129eb5143d9919e32bf3ef14b3195c2ee4c7a61c7da
+            digest: 43aa217893000b81753fc0396b90910d121a4ba0254b8563ae3342492ebe5794
           - arch: arm64
-            digest: 1a8c61a86f1ff0f61668a9e2dee81241e4fabb4d6d1123c9af47a996d7ddfc46
+            digest: 42a2607d916e07352a86195a07f380c42414fd06bb51f1b3d29302647f3d0e72
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -60,7 +60,7 @@ jobs:
           $zip = [IO.Path]::ChangeExtension($base, '.zip')
           $out = Join-Path $env:RUNNER_TEMP 'release-assets'
           $publish = Join-Path $env:RUNNER_TEMP 'fork-publish'
-          $url = "https://github.com/lilixu3/danmu-api-windows/releases/download/v0.5.36/DanmuApi-0.5.36-$rid-portable.zip"
+          $url = "https://github.com/lilixu3/danmu-api-windows/releases/download/v0.5.38/DanmuApi-0.5.38-$rid-portable.zip"
           curl.exe --fail --location --retry 3 --output $zip $url
           if ($LASTEXITCODE -ne 0) { throw 'Upstream dependency download failed' }
           if ((Get-FileHash $zip).Hash.ToLowerInvariant() -cne $env:BASE_SHA256) { throw 'Upstream dependency hash mismatch' }
@@ -73,7 +73,7 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $base $path) -Destination $publish -Recurse
           }
           # The upstream validator uses Windows PowerShell 5.1 JSON integer types.
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./build/New-OutboundRuntimeBundle.ps1 -BaseBundle (Join-Path $publish 'runtime-bundle') -Arch $env:ARCH -ValidateOnly
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./build/New-OutboundRuntimeBundle.ps1 -BaseBundle (Join-Path $publish 'runtime-bundle') -Arch $env:ARCH -ValidateOnly -RequireNpm
           if ($LASTEXITCODE -ne 0) { throw 'Upstream runtime validation failed' }
           if (-not (Test-Path (Join-Path $publish 'git/cmd/git.exe'))) { throw 'MinGit is missing' }
           if ($env:ARCH -ne 'arm64') {
@@ -100,7 +100,7 @@ jobs:
   release:
     needs: package
     runs-on: ubuntu-latest
-    if: github.repository == 'SeqCrafter/danmu-api-windows' && github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Merge remote-tracking branch ''upstream/main'''
+    if: github.repository == 'SeqCrafter/danmu-api-windows' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Fix empty-options degradation, restore declarative format list, package upstream v0.5.38 runtime'))
     permissions:
       contents: write
     steps:
