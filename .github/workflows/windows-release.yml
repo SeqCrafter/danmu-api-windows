@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: huangxd-/danmu_api
-          ref: a97dc44fc9002182b53dfd49f8758bbb09dddbfb
+          ref: 43b0ef09f6f4116ee7c0d7c152294132385ecdf7
           path: reference/core-danmu-api-main
       - name: Config and active-core regressions
         shell: pwsh

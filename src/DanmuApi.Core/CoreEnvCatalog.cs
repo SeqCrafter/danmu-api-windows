@@ -116,14 +116,6 @@ public static class CoreEnvCatalog
         {
             ["danAnyFormats"] = DetectDanAnyFormats(path),
         };
-        // Resolve the core's known format import as data, not by executing an installed core.
-        // A fully static export overrides the detected generation list; a computed one is
-        // skipped by ReadStaticSymbols (Unresolved guard) and keeps the detected list.
-        var formatPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "..", "utils", "dan-any.js");
-        if (File.Exists(formatPath))
-        {
-            ReadStaticSymbols(StrictUtf8.GetString(File.ReadAllBytes(formatPath)), symbols, "danAnyFormats");
-        }
 
         return Parse(source, symbols, environment);
     }
@@ -858,7 +850,11 @@ public static class CoreEnvCatalog
         try
         {
             var result = SanitizeStrings(values);
-            if (result.Count == 0)
+            // An empty resolved list (e.g. platformOptions computed from an empty
+            // environment in tests) is not an error: the caller degrades such
+            // options to a raw text editor via UseRawEditor. Only a literally
+            // empty array literal in the core source is a catalog error.
+            if (result.Count == 0 && raw is IReadOnlyList<object?> resolved && resolved.Count == 0)
             {
                 throw new FormatException("数组不能为空");
             }
